@@ -1,4 +1,3 @@
-// Package module defines the built-in module contract.
 package module
 
 import (
@@ -6,56 +5,52 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+
+	"github.com/AmpedWasTaken/AmpedCore/pkg/plugin"
 )
 
-type Descriptor struct {
-	ID string
-	Name string
-	Description string
-}
+type Descriptor = plugin.Descriptor
+type Result = plugin.Result
+type Module = plugin.Module
 
-type Result struct {
-	Summary string
-}
-
-type Module interface {
-	Describe() Descriptor
-	Run(context.Context) (Result, error)
+type registered struct {
+	module Module
+	descriptor Descriptor
 }
 
 type Registry struct {
 	mu sync.RWMutex
-	modules map[string]Module
+	modules map[string]registered
 }
 
 func NewRegistry() *Registry {
-	return &Registry{modules: make(map[string]Module)}
+	return &Registry{modules: make(map[string]registered)}
 }
 
 func (r *Registry) Register(m Module) error {
 	if m == nil {
 		return fmt.Errorf("nil module")
 	}
-	id := m.Describe().ID
-	if id == "" {
-		return fmt.Errorf("empty module ID")
+	d := m.Describe()
+	if d.ID == "" || d.Name == "" {
+		return fmt.Errorf("module ID and name are required")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.modules[id]; ok {
-		return fmt.Errorf("duplicate module %q", id)
+	if _, ok := r.modules[d.ID]; ok {
+		return fmt.Errorf("duplicate module %q", d.ID)
 	}
-	r.modules[id] = m
+	r.modules[d.ID] = registered{module: m, descriptor: d}
 	return nil
 }
 
 func (r *Registry) List() []Descriptor {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
 	result := make([]Descriptor, 0, len(r.modules))
 	for _, m := range r.modules {
-		result = append(result, m.Describe())
+		result = append(result, m.descriptor)
 	}
+	r.mu.RUnlock()
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result
 }
@@ -70,5 +65,5 @@ func (r *Registry) Run(ctx context.Context, id string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	return m.Run(ctx)
+	return m.module.Run(ctx)
 }

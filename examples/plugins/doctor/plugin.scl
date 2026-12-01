@@ -1,0 +1,12 @@
+plugin {
+  id = "doctor"
+  name = "Runtime doctor"
+  version = "0.1.0"
+  author = "AmpedWasTaken"
+  description = "Inspect the local runtime"
+  category = "core"
+  api_version = 1
+}
+runtime {
+  timeout = 10
+}
