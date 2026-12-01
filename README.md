@@ -1,14 +1,20 @@
 # AmpedCore
 
-A modular security assessment framework for Go, powered by SML and SCL.
+A modular terminal security assessment framework powered by Go, SML and SCL.
 
-Early development: native interactive TUI, local module registry and SCL project validation.
+Early development build. Includes a native clickable workspace, a bounded asynchronous job runtime, a compiled-in plugin API, SCL project and manifest validation, and local SQLite project/run history.
 
 ```sh
 go mod tidy
-go run ./cmd/amped modules
 go run ./cmd/amped tui
-go run ./cmd/amped project check examples/project.scl
+go run ./cmd/amped project add examples/project.scl
+go run ./cmd/amped projects
+go run ./cmd/amped modules
+go run ./cmd/amped run core/doctor --project local-lab
+go run ./cmd/amped results local-lab
+go run ./cmd/amped plugin check examples/plugins/doctor/plugin.scl
 ```
 
-See [architecture](docs/architecture.md). Only assess systems you own or have explicit permission to test.
+[Architecture](docs/architecture.md) · [Plugin SDK](docs/plugin-sdk.md)
+
+The doctor module is local-only. Network modules and third-party executable plugins are not included yet. Only assess systems you own or have explicit permission to test.

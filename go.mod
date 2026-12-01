@@ -7,4 +7,5 @@ require (
 	github.com/AmpedWasTaken/SML v0.0.0-20261125101705-997f114f43610
 	github.com/gdamore/tcell/v2 v2.8.1
 	github.com/rivo/uniseg v0.4.7
+	modernc.org/sqlite v1.34.5
 )
