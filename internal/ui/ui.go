@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/AmpedWasTaken/AmpedCore/internal/jobs"
 	"github.com/AmpedWasTaken/AmpedCore/internal/module"
+	"github.com/AmpedWasTaken/AmpedCore/internal/project"
 	"github.com/AmpedWasTaken/AmpedCore/internal/store"
+	"github.com/AmpedWasTaken/AmpedCore/internal/workspace"
 	"github.com/AmpedWasTaken/SML"
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/uniseg"
@@ -18,8 +21,18 @@ import (
 //go:embed assets/home.sml
 var markup []byte
 
-// Run hosts SML in a native, event-driven terminal loop.
-func Run(reg *module.Registry, storage *store.Store) error {
+// display keeps untrusted strings out of the terminal control channel.
+func display(s string) string {
+	s=strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf,r){return ' '}
+		return r
+	},s)
+	runes:=[]rune(s)
+	if len(runes)>240{return string(runes[:240])+"…"}
+	return s
+}
+
+func Run(reg *module.Registry, storage *store.Store) (result error) {
 	view,err:=sml.Parse(markup)
 	if err!=nil{return err}
 	screen,err:=tcell.NewScreen()
@@ -27,9 +40,9 @@ func Run(reg *module.Registry, storage *store.Store) error {
 	if err:=screen.Init();err!=nil{return err}
 	defer screen.Fini()
 	screen.EnableMouse()
-	q,err:=jobs.New(4,32)
+	svc,err:=workspace.New(reg,storage,4)
 	if err!=nil{return err}
-	defer q.Close()
+	defer func(){if err:=svc.Close();result==nil{result=err}}()
 	stop:=make(chan struct{})
 	stopped:=make(chan struct{})
 	go func(){
@@ -37,75 +50,111 @@ func Run(reg *module.Registry, storage *store.Store) error {
 		for{
 			select{
 			case <-stop:return
-			case <-q.Changes(): _=screen.PostEvent(tcell.NewEventInterrupt(nil))
+			case <-svc.Changes():_=screen.PostEvent(tcell.NewEventInterrupt(nil))
 			}
 		}
 	}()
 	defer func(){close(stop);<-stopped}()
-	bindings:=map[string]string{"page.title":"Dashboard","page.body":"Local workspace | select a view.","page.modules":"no","page.jobs":"no","status":"Ready"}
-	var handles []jobs.Handle
-	refreshJobs:=func(){
-		lines:=make([]string,0,len(handles))
-		for _,h:=range handles{
-			s:=h.Snapshot()
-			lines=append(lines,fmt.Sprintf("#%d %s | %s %s",s.ID,s.Name,s.State,s.Summary))
+
+	var active project.Config
+	var projects []project.Config
+	modules:=reg.List()
+	page:="home"
+	selected:=0
+	status:="Ready"
+	bindings:=map[string]string{}
+	refresh:=func(){
+		bindings["project.active"]="None"
+		if active.Name!=""{bindings["project.active"]=display(active.Name)}
+		bindings["page.select"]="no"
+		bindings["page.jobs"]="no"
+		bindings["page.history"]="no"
+		bindings["select.label"]=""
+		bindings["status"]=display(status)
+		var lines []string
+		switch page{
+		case "home":
+			bindings["page.title"]="Dashboard"
+			lines=[]string{fmt.Sprintf("%d local modules | %d session jobs",len(modules),len(svc.Runs())),"Select a saved project to persist module runs."}
+		case "modules":
+			bindings["page.title"]="Module browser"
+			bindings["page.select"]="yes"
+			bindings["select.label"]="Run selected module"
+			for i,m:=range modules{
+				if i<selected-8 || i>selected+8{continue}
+				marker:="  ";if i==selected{marker="> "}
+				lines=append(lines,marker+display(m.ID)+" | "+display(m.Description))
+			}
+			if len(modules)==0{lines=append(lines,"No local modules")}
+		case "projects":
+			bindings["page.title"]="Projects"
+			bindings["page.select"]="yes"
+			bindings["select.label"]="Use selected project"
+			lines=append(lines,"Import SCL with: amped project add <file.scl>")
+			for i,p:=range projects{
+				if i<selected-8 || i>selected+8{continue}
+				marker:="  ";if i==selected{marker="> "}
+				lines=append(lines,marker+display(p.Name))
+			}
+		case "jobs":
+			bindings["page.title"]="Session jobs"
+			bindings["page.jobs"]="yes"
+			runs:=svc.Runs()
+			for i:=len(runs)-1;i>=0;i--{
+				r:=runs[i];s:=r.Job.Snapshot()
+				lines=append(lines,fmt.Sprintf("#%d %s | %s | %s",s.ID,display(s.Name),s.State,display(r.Project)))
+			}
+		case "history":
+			bindings["page.title"]="Saved history"
+			bindings["page.history"]="yes"
+			if active.Name==""{lines=append(lines,"Select a project first.");break}
+			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+			runs,err:=storage.Runs(ctx,active.Name,20)
+			cancel()
+			if err!=nil{lines=append(lines,"Could not load history.");break}
+			for _,r:=range runs{lines=append(lines,fmt.Sprintf("#%d %s | %s | %s",r.ID,display(r.Name),r.State,display(r.Summary+" "+r.Error)))}
 		}
-		if len(lines)==0{lines=append(lines,"No jobs in this session.")}
-		if bindings["page.jobs"]=="yes"{bindings["page.body"]=strings.Join(lines,"\n")}
-		if len(handles)>0{
-			s:=handles[len(handles)-1].Snapshot()
-			bindings["status"]=fmt.Sprintf("#%d %s | %s %s",s.ID,s.State,s.Summary,s.Error)
-		}
+		if len(lines)==0{lines=append(lines,"Nothing to show.")}
+		bindings["page.body"]=strings.Join(lines,"\n")
 	}
 	dispatch:=func(action string)bool{
 		switch action{
-		case "nav.home","nav.modules","nav.projects","nav.jobs":
-			bindings["page.modules"]="no"
-			bindings["page.jobs"]="no"
-		}
-		switch action{
-		case "nav.home":
-			bindings["page.title"]="Dashboard"
-			bindings["page.body"]="Local workspace | select a view."
-		case "nav.modules":
-			bindings["page.title"]="Modules"
-			bindings["page.modules"]="yes"
-			var lines []string
-			for _,m:=range reg.List(){lines=append(lines,m.ID+" | "+m.Description)}
-			bindings["page.body"]=strings.Join(lines,"\n")
-		case "nav.projects":
-			bindings["page.title"]="Projects"
-			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
-			list,err:=storage.Projects(ctx,20)
-			cancel()
-			if err!=nil{bindings["page.body"]=err.Error();break}
-			lines:=[]string{"Add a project: amped project add <file.scl>"}
-			for _,p:=range list{lines=append(lines,p.Name)}
-			bindings["page.body"]=strings.Join(lines,"\n")
-		case "nav.jobs":
-			bindings["page.title"]="Jobs"
-			bindings["page.jobs"]="yes"
-			refreshJobs()
-		case "module.doctor":
-			if len(handles)>=32{
-				trim:=-1
-				for i,h:=range handles{
-					s:=h.Snapshot().State
-					if s!=jobs.Queued && s!=jobs.Running{trim=i;break}
+		case "nav.home","nav.modules","nav.projects","nav.jobs","nav.history":
+			page=strings.TrimPrefix(action,"nav.")
+			selected=0
+			if page=="projects"{
+				ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+				list,err:=storage.Projects(ctx,1000)
+				cancel()
+				if err!=nil{status="Could not load projects";projects=nil}else{projects=list}
+			}
+		case "select.prev","select.next":
+			n:=0
+			if page=="projects"{n=len(projects)}else if page=="modules"{n=len(modules)}
+			if n>0{
+				delta:=1;if action=="select.prev"{delta=-1}
+				selected=(selected+delta+n)%n
+			}
+		case "select.apply":
+			switch page{
+			case "projects":
+				if selected<len(projects){active=projects[selected];status="Project selected: "+active.Name}
+			case "modules":
+				if selected<len(modules){
+					r,err:=svc.Submit(context.Background(),active,modules[selected].ID)
+					if err!=nil{status=err.Error()}else{status=fmt.Sprintf("Queued job #%d",r.Job.Snapshot().ID)}
 				}
-				if trim<0{bindings["status"]="Job history is full; wait for completion.";break}
-				copy(handles[trim:],handles[trim+1:])
-				handles=handles[:len(handles)-1]
 			}
-			h,err:=q.Submit(context.Background(),"core/doctor",10*time.Second,func(ctx context.Context)(string,error){
-				r,err:=reg.Run(ctx,"core/doctor");return r.Summary,err
-			})
-			if err!=nil{bindings["status"]=err.Error()}else{handles=append(handles,h);refreshJobs()}
 		case "job.cancel":
-			for i:=len(handles)-1;i>=0;i--{
-				s:=handles[i].Snapshot().State
-				if s==jobs.Queued || s==jobs.Running{handles[i].Cancel();break}
+			runs:=svc.Runs()
+			for i:=len(runs)-1;i>=0;i--{
+				s:=runs[i].Job.Snapshot()
+				if s.State==jobs.Queued || s.State==jobs.Running{runs[i].Job.Cancel();status="Cancellation requested";break}
 			}
+		case "job.flush":
+			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+			err:=svc.Flush(ctx);cancel()
+			if err!=nil{status="Could not save history; retry."}else{status="History saved."}
 		case "app.quit":return false
 		}
 		return true
@@ -126,6 +175,7 @@ func Run(reg *module.Registry, storage *store.Store) error {
 			continue
 		}
 		if w>240{w=240};if h>3000{h=3000}
+		refresh()
 		frame,err:=view.RenderFrame(bindings,w)
 		if err!=nil{return fmt.Errorf("render workspace: %w",err)}
 		if max:=frame.Height-h;scroll>max{scroll=max}
@@ -149,7 +199,12 @@ func Run(reg *module.Registry, storage *store.Store) error {
 		screen.Show()
 		switch ev:=screen.PollEvent().(type){
 		case *tcell.EventResize:screen.Sync();previous=nil
-		case *tcell.EventInterrupt:refreshJobs()
+		case *tcell.EventInterrupt:
+			runs:=svc.Runs()
+			if len(runs)>0{s:=runs[len(runs)-1].Job.Snapshot();status=fmt.Sprintf("#%d %s | %s %s",s.ID,s.State,s.Summary,s.Error)}
+			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+			if err:=svc.Flush(ctx);err!=nil{status="Could not save history; retry in Jobs."}
+			cancel()
 		case *tcell.EventMouse:
 			buttons:=ev.Buttons()
 			if buttons&tcell.WheelDown!=0{scroll+=3}
@@ -168,13 +223,16 @@ func Run(reg *module.Registry, storage *store.Store) error {
 			case tcell.KeyCtrlC,tcell.KeyEscape:return nil
 			case tcell.KeyUp:scroll--
 			case tcell.KeyDown:scroll++
+			case tcell.KeyTab:dispatch("select.next")
+			case tcell.KeyBacktab:dispatch("select.prev")
+			case tcell.KeyEnter:dispatch("select.apply")
 			}
 			switch ev.Rune(){
 			case '1':dispatch("nav.home");scroll=0
 			case '2':dispatch("nav.modules");scroll=0
 			case '3':dispatch("nav.projects");scroll=0
 			case '4':dispatch("nav.jobs");scroll=0
-			case 'r','R':if bindings["page.modules"]=="yes"{dispatch("module.doctor")}
+			case '5':dispatch("nav.history");scroll=0
 			case 'q','Q':return nil
 			}
 		case nil:return nil
