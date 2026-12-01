@@ -1,0 +1,9 @@
+project {
+  name = "local-lab"
+  target = "http://127.0.0.1:8080"
+}
+
+runtime {
+  workers = 4
+  timeout_seconds = 10
+}
