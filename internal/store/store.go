@@ -107,15 +107,17 @@ func (s *Store) SaveRun(ctx context.Context, name string, run jobs.Snapshot) err
 
 func (s *Store) Runs(ctx context.Context, name string, limit int) ([]jobs.Snapshot, error) {
 	if limit < 1 || limit > 1000 { return nil, fmt.Errorf("invalid run limit") }
-	rows, err := s.db.QueryContext(ctx,"SELECT payload FROM runs WHERE project=? ORDER BY id DESC LIMIT ?",name,limit)
+	rows, err := s.db.QueryContext(ctx,"SELECT id,payload FROM runs WHERE project=? ORDER BY id DESC LIMIT ?",name,limit)
 	if err != nil { return nil,err }
 	defer rows.Close()
 	result := make([]jobs.Snapshot,0)
 	for rows.Next() {
 		var payload string
+		var id uint64
 		var run jobs.Snapshot
-		if err := rows.Scan(&payload); err != nil { return nil,err }
+		if err := rows.Scan(&id,&payload); err != nil { return nil,err }
 		if err := json.Unmarshal([]byte(payload),&run); err != nil { return nil,err }
+		run.ID=id
 		result=append(result,run)
 	}
 	return result,rows.Err()

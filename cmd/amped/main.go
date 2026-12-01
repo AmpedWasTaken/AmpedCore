@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"flag"
 	"os"
 	"os/signal"
 	"time"
 
 	"github.com/AmpedWasTaken/AmpedCore/internal/jobs"
+	"github.com/AmpedWasTaken/AmpedCore/internal/report"
+	"github.com/AmpedWasTaken/AmpedCore/internal/httpcheck"
 	"github.com/AmpedWasTaken/AmpedCore/internal/module"
 	"github.com/AmpedWasTaken/AmpedCore/internal/pluginmeta"
 	"github.com/AmpedWasTaken/AmpedCore/internal/project"
@@ -31,10 +34,11 @@ func run(ctx context.Context,args []string) error {
 	if len(args)==0 {args=[]string{"tui"}}
 	switch args[0] {
 	case "help","--help","-h":
-		fmt.Println("amped tui | modules | run <module> [--project <name>] | project check|add <file.scl> | projects | results <project> | plugin check <plugin.scl>")
+		fmt.Println("amped tui | modules | run <module> [--project <name>] [--authorized] | project check|add <file.scl> | projects | results <project> | report <project> --format json|html|markdown | plugin check <plugin.scl>")
 		return nil
 	case "modules":
 		for _,m:=range reg.List(){fmt.Printf("%-20s %s\n",m.ID,m.Description)}
+		fmt.Println("http/headers         Observe security headers on one explicitly configured URL")
 		return nil
 	case "plugin":
 		if len(args)!=3 || args[1]!="check" {return fmt.Errorf("usage: amped plugin check <plugin.scl>")}
@@ -59,7 +63,7 @@ func run(ctx context.Context,args []string) error {
 		if err!=nil{return err}
 		defer s.Close()
 		return ui.Run(reg,s)
-	case "projects","results","run":
+	case "projects","results","run","report":
 		return workspace(ctx,reg,args)
 	default:
 		return fmt.Errorf("unknown command %q; run amped help",args[0])
@@ -67,11 +71,20 @@ func run(ctx context.Context,args []string) error {
 }
 
 func workspace(ctx context.Context,reg *module.Registry,args []string) error {
-	if args[0]=="run" && len(args)!=2 && (len(args)!=4 || args[2]!="--project"){return fmt.Errorf("usage: amped run <module> [--project <name>]")}
+	if args[0]=="run" && len(args)<2{return fmt.Errorf("usage: amped run <module> [--project <name>] [--authorized]")}
 	if args[0]=="results" && len(args)!=2{return fmt.Errorf("usage: amped results <project>")}
 	if args[0]=="projects" && len(args)!=1{return fmt.Errorf("usage: amped projects")}
+	var projectName string
+	var authorized bool
+	if args[0]=="run" {
+		flags:=flag.NewFlagSet("run",flag.ContinueOnError)
+		flags.StringVar(&projectName,"project","","saved project")
+		flags.BoolVar(&authorized,"authorized",false,"confirm permission to assess the configured target")
+		if err:=flags.Parse(args[2:]);err!=nil{return err}
+		if flags.NArg()!=0{return fmt.Errorf("unexpected run arguments")}
+	}
 	var s *store.Store
-	if args[0]!="run" || len(args)==4 {
+	if args[0]!="run" || projectName!="" {
 		var err error
 		s,err=store.OpenDefault()
 		if err!=nil{return err}
@@ -82,6 +95,16 @@ func workspace(ctx context.Context,reg *module.Registry,args []string) error {
 		list,err:=s.Projects(ctx,1000)
 		if err!=nil{return err}
 		for _,p:=range list{fmt.Println(p.Name)}
+	case "report":
+		if len(args)<2{return fmt.Errorf("usage: amped report <project> --format json|html|markdown")}
+		flags:=flag.NewFlagSet("report",flag.ContinueOnError)
+		format:=flags.String("format","json","output format")
+		if err:=flags.Parse(args[2:]);err!=nil{return err}
+		if flags.NArg()!=0{return fmt.Errorf("unexpected report arguments")}
+		if _,err:=s.Project(ctx,args[1]);err!=nil{return err}
+		runs,err:=s.Runs(ctx,args[1],1000)
+		if err!=nil{return err}
+		return report.Write(os.Stdout,*format,args[1],runs)
 	case "results":
 		if _,err:=s.Project(ctx,args[1]);err!=nil{return err}
 		runs,err:=s.Runs(ctx,args[1],1000)
@@ -91,15 +114,24 @@ func workspace(ctx context.Context,reg *module.Registry,args []string) error {
 		return enc.Encode(runs)
 	case "run":
 		workers,timeout:=1,10
+		var target string
 		if s!=nil{
-			cfg,err:=s.Project(ctx,args[3])
+			cfg,err:=s.Project(ctx,projectName)
 			if err!=nil{return err}
 			workers,timeout=cfg.Workers,cfg.TimeoutSeconds
+			target=cfg.Target
 		}
+		if args[1]=="http/headers" && (!authorized || target==""){
+			return fmt.Errorf("http/headers requires a saved project and --authorized")
+		}
+		client:=httpcheck.New()
+		defer client.Close()
+
 		q,err:=jobs.New(workers,16)
 		if err!=nil{return err}
 		defer q.Close()
 		h,err:=q.Submit(ctx,args[1],time.Duration(timeout)*time.Second,func(ctx context.Context)(string,error){
+			if args[1]=="http/headers"{return client.Check(ctx,target)}
 			v,err:=reg.Run(ctx,args[1])
 			return v.Summary,err
 		})
@@ -110,7 +142,7 @@ func workspace(ctx context.Context,reg *module.Registry,args []string) error {
 			return err
 		}
 		if s!=nil{
-			if err:=s.SaveRun(ctx,args[3],run);err!=nil{return err}
+			if err:=s.SaveRun(ctx,projectName,run);err!=nil{return err}
 		}
 		if run.State!=jobs.Done{return fmt.Errorf("%s: %s",run.State,run.Error)}
 		fmt.Println(run.Summary)
