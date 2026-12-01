@@ -17,6 +17,7 @@ import (
 	"github.com/AmpedWasTaken/AmpedCore/internal/project"
 	"github.com/AmpedWasTaken/AmpedCore/internal/store"
 	"github.com/AmpedWasTaken/AmpedCore/internal/ui"
+	"github.com/AmpedWasTaken/AmpedCore/internal/workspace"
 )
 
 func main() {
@@ -115,14 +116,31 @@ func workspace(ctx context.Context,reg *module.Registry,args []string) error {
 	case "run":
 		workers,timeout:=1,10
 		var target string
+		var config project.Config
 		if s!=nil{
 			cfg,err:=s.Project(ctx,projectName)
 			if err!=nil{return err}
 			workers,timeout=cfg.Workers,cfg.TimeoutSeconds
+			config=cfg
 			target=cfg.Target
 		}
 		if args[1]=="http/headers" && (!authorized || target==""){
 			return fmt.Errorf("http/headers requires a saved project and --authorized")
+		}
+		if args[1]!="http/headers"{
+			var history workspace.History
+			if s!=nil{history=s}
+			service,err:=workspace.New(reg,history,workers)
+			if err!=nil{return err}
+			r,err:=service.Submit(ctx,config,args[1])
+			if err!=nil{_ = service.Close();return err}
+			result,waitErr:=r.Job.Wait(ctx)
+			closeErr:=service.Close()
+			if waitErr!=nil{return waitErr}
+			if closeErr!=nil{return closeErr}
+			if result.State!=jobs.Done{return fmt.Errorf("%s: %s",result.State,result.Error)}
+			fmt.Println(result.Summary)
+			return nil
 		}
 		client:=httpcheck.New()
 		defer client.Close()
@@ -131,9 +149,7 @@ func workspace(ctx context.Context,reg *module.Registry,args []string) error {
 		if err!=nil{return err}
 		defer q.Close()
 		h,err:=q.Submit(ctx,args[1],time.Duration(timeout)*time.Second,func(ctx context.Context)(string,error){
-			if args[1]=="http/headers"{return client.Check(ctx,target)}
-			v,err:=reg.Run(ctx,args[1])
-			return v.Summary,err
+			return client.Check(ctx,target)
 		})
 		if err!=nil{return err}
 		run,err:=h.Wait(ctx)

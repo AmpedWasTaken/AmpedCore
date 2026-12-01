@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -35,6 +36,14 @@ func display(s string) string {
 func Run(reg *module.Registry, storage *store.Store) (result error) {
 	view,err:=sml.Parse(markup)
 	if err!=nil{return err}
+	// Explicit custom assets are validated before the terminal is opened.
+	if root:=os.Getenv("AMPEDCORE_UI_ASSETS");root!=""{
+		views,err:=sml.LoadDir(root)
+		if err!=nil{return fmt.Errorf("load workspace assets: %w",err)}
+		custom,ok:=views["home"]
+		if !ok{return fmt.Errorf("custom assets must include views/home.sml")}
+		view=custom
+	}
 	screen,err:=tcell.NewScreen()
 	if err!=nil{return err}
 	if err:=screen.Init();err!=nil{return err}
@@ -58,6 +67,17 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 
 	var active project.Config
 	var projects []project.Config
+	var history []jobs.Snapshot
+	var historyError bool
+	loadHistory:=func(){
+		history=nil;historyError=false
+		if active.Name==""{return}
+		ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+		defer cancel()
+		var err error
+		history,err=storage.Runs(ctx,active.Name,20)
+		historyError=err!=nil
+	}
 	modules:=reg.List()
 	page:="home"
 	selected:=0
@@ -108,11 +128,8 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			bindings["page.title"]="Saved history"
 			bindings["page.history"]="yes"
 			if active.Name==""{lines=append(lines,"Select a project first.");break}
-			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
-			runs,err:=storage.Runs(ctx,active.Name,20)
-			cancel()
-			if err!=nil{lines=append(lines,"Could not load history.");break}
-			for _,r:=range runs{lines=append(lines,fmt.Sprintf("#%d %s | %s | %s",r.ID,display(r.Name),r.State,display(r.Summary+" "+r.Error)))}
+			if historyError{lines=append(lines,"Could not load history.");break}
+			for _,r:=range history{lines=append(lines,fmt.Sprintf("#%d %s | %s | %s",r.ID,display(r.Name),r.State,display(r.Summary+" "+r.Error)))}
 		}
 		if len(lines)==0{lines=append(lines,"Nothing to show.")}
 		bindings["page.body"]=strings.Join(lines,"\n")
@@ -122,6 +139,7 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 		case "nav.home","nav.modules","nav.projects","nav.jobs","nav.history":
 			page=strings.TrimPrefix(action,"nav.")
 			selected=0
+			if page=="history"{loadHistory()}
 			if page=="projects"{
 				ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
 				list,err:=storage.Projects(ctx,1000)
@@ -205,6 +223,7 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
 			if err:=svc.Flush(ctx);err!=nil{status="Could not save history; retry in Jobs."}
 			cancel()
+			if page=="history"{loadHistory()}
 		case *tcell.EventMouse:
 			buttons:=ev.Buttons()
 			if buttons&tcell.WheelDown!=0{scroll+=3}

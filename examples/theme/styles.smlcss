@@ -1,0 +1,19 @@
+:root {
+    --edge: round;
+}
+panel {
+    border: var(--edge);
+    padding: 1;
+}
+button {
+    border: var(--edge);
+}
+grid {
+    column-gap: 1ch;
+    row-gap: 0;
+}
+@media (max-width: 45ch) {
+    grid {
+        grid-template-columns: 1fr;
+    }
+}

@@ -2,7 +2,7 @@
 
 A modular terminal security assessment framework powered by Go, SML and SCL.
 
-Early development build. Includes a native clickable workspace, a bounded asynchronous job runtime, a compiled-in plugin API, SCL project and manifest validation, and local SQLite project/run history.
+Early development build. Includes a native clickable workspace with project selection and saved history, a bounded asynchronous job runtime, a compiled-in plugin API, SCL project and manifest validation, and local SQLite project/run history.
 
 ```sh
 go mod tidy
@@ -20,3 +20,9 @@ go run ./cmd/amped plugin check examples/plugins/doctor/plugin.scl
 [Architecture](docs/architecture.md) · [Plugin SDK](docs/plugin-sdk.md)
 
 The doctor module is local-only. The HTTP header module performs one read-only request against the configured target, without redirects or raw response retention. It reports observations, not verified vulnerabilities. Third-party executable plugins are not included yet. Only assess systems you own or have explicit permission to test.
+
+## Terminal workspace
+
+Select a project in Projects, then use Modules to launch a local module. Jobs shows session status; History displays saved runs. Use Tab / Shift+Tab to select and Enter to apply. HTTP observations currently remain CLI-only.
+
+For custom layout assets, point `AMPEDCORE_UI_ASSETS` at an SML asset directory (see `examples/theme`). The host accepts only its known action IDs; SMLCSS controls layout styling while terminal colors remain host-owned.
