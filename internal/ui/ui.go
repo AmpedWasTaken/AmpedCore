@@ -11,6 +11,8 @@ import (
 
 	"github.com/AmpedWasTaken/AmpedCore/internal/jobs"
 	"github.com/AmpedWasTaken/AmpedCore/internal/module"
+	"github.com/AmpedWasTaken/AmpedCore/internal/commands"
+	"github.com/AmpedWasTaken/AmpedCore/internal/pluginmeta"
 	"github.com/AmpedWasTaken/AmpedCore/internal/project"
 	"github.com/AmpedWasTaken/AmpedCore/internal/store"
 	"github.com/AmpedWasTaken/AmpedCore/internal/workspace"
@@ -67,6 +69,7 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 
 	var active project.Config
 	var projects []project.Config
+	var plugins []pluginmeta.Manifest
 	var history []jobs.Snapshot
 	var historyError bool
 	loadHistory:=func(){
@@ -79,6 +82,12 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 		historyError=err!=nil
 	}
 	modules:=reg.List()
+	allModules:=modules
+	query:=""
+	palette:=false
+	paletteIndex:=0
+	commandQuery:=""
+	commandHistory:=commands.NewHistory(32)
 	page:="home"
 	selected:=0
 	status:="Ready"
@@ -91,6 +100,17 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 		bindings["page.history"]="no"
 		bindings["select.label"]=""
 		bindings["status"]=display(status)
+		bindings["palette.open"]="no"
+		bindings["palette.query"]=""
+		bindings["palette.matches"]=""
+		if palette{
+			bindings["palette.open"]="yes"
+			bindings["palette.query"]=display(commandQuery)
+			var matches []string
+			for i,c:=range commands.Search(commandQuery){marker:="  ";if i==paletteIndex{marker="> "};matches=append(matches,marker+c.Label+" | "+c.Name)}
+			if len(matches)==0{matches=append(matches,"No matching commands")}
+			bindings["palette.matches"]=strings.Join(matches,"\n")
+		}
 		var lines []string
 		switch page{
 		case "home":
@@ -100,6 +120,7 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			bindings["page.title"]="Module browser"
 			bindings["page.select"]="yes"
 			bindings["select.label"]="Run selected module"
+			lines=append(lines,"Filter: "+display(query)+" (type to search; Backspace to clear)")
 			for i,m:=range modules{
 				if i<selected-8 || i>selected+8{continue}
 				marker:="  ";if i==selected{marker="> "}
@@ -116,6 +137,11 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 				marker:="  ";if i==selected{marker="> "}
 				lines=append(lines,marker+display(p.Name))
 			}
+		case "plugins":
+			bindings["page.title"]="Plugin catalog"
+			lines=append(lines,"Registered metadata | executable loading disabled")
+			for i,p:=range plugins{if i>=30{break};lines=append(lines,display(p.ID)+" "+display(p.Version)+" | "+display(p.Description))}
+			if len(plugins)==0{lines=append(lines,"No registered plugins. Use amped plugin install <plugin.scl>.")}
 		case "jobs":
 			bindings["page.title"]="Session jobs"
 			bindings["page.jobs"]="yes"
@@ -136,9 +162,15 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 	}
 	dispatch:=func(action string)bool{
 		switch action{
-		case "nav.home","nav.modules","nav.projects","nav.jobs","nav.history":
+		case "nav.home","nav.modules","nav.projects","nav.jobs","nav.history","nav.plugins":
 			page=strings.TrimPrefix(action,"nav.")
 			selected=0
+			if page=="modules"{query="";modules=allModules}
+			if page=="plugins"{
+				ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+				list,err:=storage.Plugins(ctx,30);cancel()
+				if err!=nil{status="Could not load plugins";plugins=nil}else{plugins=list}
+			}
 			if page=="history"{loadHistory()}
 			if page=="projects"{
 				ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
@@ -173,11 +205,25 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
 			err:=svc.Flush(ctx);cancel()
 			if err!=nil{status="Could not save history; retry."}else{status="History saved."}
+		case "palette.open":palette=true;commandQuery="";paletteIndex=0;commandHistory.Reset()
+		case "palette.close":palette=false
 		case "app.quit":return false
 		}
 		return true
 	}
 
+	applyPalette:=func()bool{
+		matches:=commands.Search(commandQuery)
+		if paletteIndex<0 || paletteIndex>=len(matches){return true}
+		c:=matches[paletteIndex]
+		commandHistory.Add(c.Name)
+		palette=false
+		return dispatch(c.Action)
+	}
+	filterModules:=func(){
+		modules=commands.FilterModules(allModules,query)
+		selected=0
+	}
 	style:=tcell.StyleDefault.Foreground(tcell.NewRGBColor(225,250,50)).Background(tcell.NewRGBColor(12,14,14))
 	screen.SetStyle(style)
 	scroll:=0
@@ -232,14 +278,42 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			if pressed && !mouseDown{
 				x,y:=ev.Position()
 				if spot,ok:=visible.HitTest(x,y);ok{
-					if !dispatch(spot.Action){return nil}
+					if palette && spot.Action=="palette.apply"{if !applyPalette(){return nil};scroll=0} else if !palette || spot.Action=="palette.close"{if !dispatch(spot.Action){return nil}}
 					if strings.HasPrefix(spot.Action,"nav."){scroll=0}
 				}
 			}
 			mouseDown=pressed
 		case *tcell.EventKey:
+			if ev.Key()==tcell.KeyCtrlC{return nil}
+			if palette{
+				switch ev.Key(){
+				case tcell.KeyEscape:palette=false
+				case tcell.KeyEnter:if !applyPalette(){return nil};scroll=0
+				case tcell.KeyTab,tcell.KeyDown:
+					n:=len(commands.Search(commandQuery));if n>0{paletteIndex=(paletteIndex+1)%n}
+				case tcell.KeyBacktab,tcell.KeyUp:
+					n:=len(commands.Search(commandQuery));if n>0{paletteIndex=(paletteIndex+n-1)%n}
+				case tcell.KeyCtrlR:
+					commandQuery=commandHistory.Previous(commandQuery);paletteIndex=0
+				case tcell.KeyBackspace,tcell.KeyBackspace2:
+					r:=[]rune(commandQuery);if len(r)>0{commandQuery=string(r[:len(r)-1])};paletteIndex=0
+				case tcell.KeyRune:
+					if unicode.IsPrint(ev.Rune()) && len([]rune(commandQuery))<80{commandQuery+=string(ev.Rune());paletteIndex=0}
+				}
+				continue
+			}
+			if ev.Key()==tcell.KeyCtrlP{dispatch("palette.open");scroll=0;continue}
+			if page=="modules"{
+				switch ev.Key(){
+				case tcell.KeyBackspace,tcell.KeyBackspace2:
+					r:=[]rune(query);if len(r)>0{query=string(r[:len(r)-1])};filterModules();continue
+				case tcell.KeyRune:
+					if unicode.IsPrint(ev.Rune()) && len([]rune(query))<80{query+=string(ev.Rune());filterModules();continue}
+				}
+			}
 			switch ev.Key(){
-			case tcell.KeyCtrlC,tcell.KeyEscape:return nil
+			case tcell.KeyCtrlC:return nil
+			case tcell.KeyEscape:if page!="home"{dispatch("nav.home");scroll=0;continue};return nil
 			case tcell.KeyUp:scroll--
 			case tcell.KeyDown:scroll++
 			case tcell.KeyTab:dispatch("select.next")
@@ -252,6 +326,7 @@ func Run(reg *module.Registry, storage *store.Store) (result error) {
 			case '3':dispatch("nav.projects");scroll=0
 			case '4':dispatch("nav.jobs");scroll=0
 			case '5':dispatch("nav.history");scroll=0
+			case '6':dispatch("nav.plugins");scroll=0
 			case 'q','Q':return nil
 			}
 		case nil:return nil

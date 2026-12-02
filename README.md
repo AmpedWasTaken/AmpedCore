@@ -26,3 +26,9 @@ The doctor module is local-only. The HTTP header module performs one read-only r
 Select a project in Projects, then use Modules to launch a local module. Jobs shows session status; History displays saved runs. Use Tab / Shift+Tab to select and Enter to apply. HTTP observations currently remain CLI-only.
 
 For custom layout assets, point `AMPEDCORE_UI_ASSETS` at an SML asset directory (see `examples/theme`). The host accepts only its known action IDs; SMLCSS controls layout styling while terminal colors remain host-owned.
+
+## Plugin catalog and commands
+
+Use `amped plugin install <plugin.scl>`, `amped plugins`, `amped plugin show <id>`, `amped plugin update <plugin.scl>` and `amped plugin remove <id>` to manage validated metadata. Registration does not copy or execute plugin code. Updates are explicit version replacements, not automatic downloads or upgrade-only enforcement.
+
+The TUI command palette opens with Ctrl+P or Commands. Type to filter, Tab to select, Enter to apply and Ctrl+R to revisit commands from this session. In Modules, type to filter the module list; Escape returns to the dashboard.
