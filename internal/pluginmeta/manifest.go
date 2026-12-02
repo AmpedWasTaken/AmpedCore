@@ -17,6 +17,11 @@ type Manifest struct {
 	Version string
 	APIVersion int
 	Timeout int
+	Description string
+	Category string
+	Author string
+	UIEntry string
+	UITheme string
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
@@ -36,18 +41,25 @@ func Load(path string) (Manifest, error) {
 		"ui.theme": {Kind: scl.String},
 	})
 	if err != nil { return Manifest{}, err }
-	m := Manifest{ID: doc.String("plugin.id"), Name: doc.String("plugin.name"), Version: doc.String("plugin.version"), APIVersion: doc.Int("plugin.api_version"), Timeout: doc.Int("runtime.timeout")}
+	m := Manifest{ID: doc.String("plugin.id"), Name: doc.String("plugin.name"), Version: doc.String("plugin.version"), APIVersion: doc.Int("plugin.api_version"), Timeout: doc.Int("runtime.timeout"), Description:doc.String("plugin.description"), Category:doc.String("plugin.category"), Author:doc.String("plugin.author"), UIEntry:doc.String("ui.entry"), UITheme:doc.String("ui.theme")}
+	if err := m.Validate(); err != nil { return Manifest{}, err }
+	return m,nil
+}
+
+func (m Manifest) Validate() error {
 	if !idPattern.MatchString(m.ID) || strings.TrimSpace(m.Name) == "" || !versionPattern.MatchString(m.Version) {
-		return Manifest{}, fmt.Errorf("invalid plugin identity or version")
+		return fmt.Errorf("invalid plugin identity or version")
 	}
 	if m.APIVersion != plugin.APIVersion || m.Timeout < 1 || m.Timeout > 60 {
-		return Manifest{}, fmt.Errorf("unsupported plugin API or timeout")
+		return fmt.Errorf("unsupported plugin API or timeout")
 	}
-	for _, key := range []string{"ui.entry", "ui.theme"} {
-		value := doc.String(key)
+	for key, value := range map[string]string{"ui.entry":m.UIEntry, "ui.theme":m.UITheme} {
 		if value != "" && (!filepath.IsLocal(value) || strings.ContainsAny(value, "\\:")) {
-			return Manifest{}, fmt.Errorf("%s must be a local relative path", key)
+			return fmt.Errorf("%s must be a local relative path", key)
 		}
 	}
-	return m, nil
+	for _, value := range []string{m.Name,m.Description,m.Category,m.Author,m.UIEntry,m.UITheme} {
+		if len(value)>2048 || strings.ContainsAny(value,"\x00\x1b\r\n") { return fmt.Errorf("invalid or oversized manifest field") }
+	}
+	return nil
 }

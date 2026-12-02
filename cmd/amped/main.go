@@ -13,7 +13,6 @@ import (
 	"github.com/AmpedWasTaken/AmpedCore/internal/report"
 	"github.com/AmpedWasTaken/AmpedCore/internal/httpcheck"
 	"github.com/AmpedWasTaken/AmpedCore/internal/module"
-	"github.com/AmpedWasTaken/AmpedCore/internal/pluginmeta"
 	"github.com/AmpedWasTaken/AmpedCore/internal/project"
 	"github.com/AmpedWasTaken/AmpedCore/internal/store"
 	"github.com/AmpedWasTaken/AmpedCore/internal/ui"
@@ -35,18 +34,14 @@ func run(ctx context.Context,args []string) error {
 	if len(args)==0 {args=[]string{"tui"}}
 	switch args[0] {
 	case "help","--help","-h":
-		fmt.Println("amped tui | modules | run <module> [--project <name>] [--authorized] | project check|add <file.scl> | projects | results <project> | report <project> --format json|html|markdown | plugin check <plugin.scl>")
+		fmt.Println("amped tui | modules | run <module> [--project <name>] [--authorized] | project check|add <file.scl> | projects | results <project> | report <project> --format json|html|markdown | plugins | plugin check|install|update <plugin.scl> | plugin show|remove <id>")
 		return nil
 	case "modules":
 		for _,m:=range reg.List(){fmt.Printf("%-20s %s\n",m.ID,m.Description)}
 		fmt.Println("http/headers         Observe security headers on one explicitly configured URL")
 		return nil
-	case "plugin":
-		if len(args)!=3 || args[1]!="check" {return fmt.Errorf("usage: amped plugin check <plugin.scl>")}
-		m,err:=pluginmeta.Load(args[2])
-		if err!=nil{return err}
-		fmt.Printf("Valid plugin: %s %s (API %d)\n",m.ID,m.Version,m.APIVersion)
-		return nil
+	case "plugin","plugins":
+		return plugins(ctx,args)
 	case "project":
 		if len(args)!=3 || (args[1]!="check" && args[1]!="add"){return fmt.Errorf("usage: amped project check|add <file.scl>")}
 		cfg,err:=project.Load(args[2])

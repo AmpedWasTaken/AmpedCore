@@ -54,13 +54,21 @@ func (s *Store) migrate(ctx context.Context) error {
 	defer tx.Rollback()
 	var version int
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil { return err }
-	if version > 1 { return fmt.Errorf("unsupported workspace schema %d", version) }
+	if version > 2 { return fmt.Errorf("unsupported workspace schema %d", version) }
 	if version == 0 {
 		for _, q := range []string{
 			"CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, target TEXT NOT NULL, workers INTEGER NOT NULL, timeout INTEGER NOT NULL)",
 			"CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name), created TEXT NOT NULL, payload TEXT NOT NULL)",
 			"CREATE INDEX IF NOT EXISTS runs_project_id ON runs(project, id DESC)",
 			"PRAGMA user_version = 1",
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil { return err }
+		}
+	}
+	if version < 2 {
+		for _, q := range []string{
+			"CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, version TEXT NOT NULL, manifest TEXT NOT NULL)",
+			"PRAGMA user_version = 2",
 		} {
 			if _, err := tx.ExecContext(ctx, q); err != nil { return err }
 		}
